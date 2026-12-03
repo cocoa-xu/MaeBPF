@@ -15,12 +15,15 @@ defmodule MaeBPF do
     * `MaeBPF.Plug` - compile-time fused eBPF plug behaviour and built-in `MaeBPF.Plugs.*`
     * `MaeBPF.Compiler.Pure` - zero-`clang` pure-Elixir eBPF ISA v3 + ELF64 + BTF compiler
     * `MaeBPF.Sim` & `MaeBPF.Packet` - cross-platform macOS/Linux IR simulator and packet builders
+    * `MaeBPF.Test` & `MaeBPF.TestRun` - dual-mode simulator + Linux `BPF_PROG_TEST_RUN` harness
+    * `MaeBPF.Schema` & `MaeBPF.Migration` - packed binary codecs and live map schema migration
+    * `MaeBPF.Probe` - Linux kernel version, BTF/JIT, privilege, and feature probing
     * `MaeBPF.Disasm` & `MaeBPF.Diagnostics` - eBPF ISA disassembler and source-mapped verifier errors
-    * `MaeBPF.Server` - OTP GenServer managing object, link, ringbuf, and hot-swap lifecycle
-    * `MaeBPF.Map` - kernel BPF map operations, per-CPU maps, pinning, and FD reuse
+    * `MaeBPF.Server` - OTP GenServer managing object, links, ringbuf, debug tracing, and hot-swap
+    * `MaeBPF.Map` - kernel BPF map operations, per-CPU maps, LPM tries, pinning, and FD reuse
     * `MaeBPF.Link` - XDP, TCX, and tracepoint `bpf_link` attachment, pinning, and updates
     * `MaeBPF.RingBuf` - zero-polling bounded and packed `enif_select` ring buffer consumer
-    * `MaeBPF.Telemetry` - `bpftool`-parity runtime stats and kernel ID enumeration
+    * `MaeBPF.Telemetry` - `bpftool`-parity runtime stats, bytecode dump, and kernel ID enumeration
 
   When the optional `:maebpf_c` companion package is installed, `compile_c/2`,
   `compile_c_timed/2`, `ensure_vmlinux_h/1`, and `{:c, source}` /
@@ -36,9 +39,12 @@ defmodule MaeBPF do
   alias MaeBPF.IR.Program
   alias MaeBPF.Native
   alias MaeBPF.Plug, as: BpfPlug
+  alias MaeBPF.Probe
   alias MaeBPF.Server
   alias MaeBPF.Sim
   alias MaeBPF.Telemetry
+  alias MaeBPF.Test, as: BpfTest
+  alias MaeBPF.TestRun
 
   @c_compiler_mod Module.concat([__MODULE__, "Compiler", "C"])
   @missing_maebpf_c_error {:error,
@@ -224,18 +230,57 @@ defmodule MaeBPF do
   defdelegate start(opts), to: Server
   defdelegate status(server, timeout \\ 5_000), to: Server
   defdelegate hot_swap(server, source, opts \\ []), to: Server
+  defdelegate debug(server, opts \\ []), to: Server
+  defdelegate undebug(server), to: Server
   defdelegate stop(server, reason \\ :normal), to: Server
   defdelegate unpin_and_stop(server, reason \\ :normal), to: Server
+  defdelegate probe(), to: Probe, as: :capabilities
 
   @doc """
-  Compiles (if needed), loads, and attaches an eBPF program under a linked
-  `MaeBPF.Server`.
+  Executes a test packet against either a loaded kernel object (`MaeBPF.TestRun`)
+  or a `use MaeBPF` module / `%MaeBPF.IR.Module{}` (`MaeBPF.Test`).
+  """
+  def test_run(target, hook_or_prog, data_in, opts \\ [])
 
-  `source` may be a `use MaeBPF` module, a compiled ELF binary, `{:elf, bin}`,
-  `{:pure_spec, spec}`, `{:c, src}` / `{:c_source, src}` (requires optional
-  `:maebpf_c`), or a keyword option list. `attach_spec` is `:none`,
-  `{:xdp, ifname_or_index}`, `{:tcx, ifname_or_index, :ingress | :egress}`, or
-  `{:tracepoint, category, name}`.
+  def test_run(object, prog_name, data_in, opts)
+      when is_reference(object) and is_binary(prog_name) and is_binary(data_in) do
+    TestRun.run(object, prog_name, data_in, opts)
+  end
+
+  def test_run(module_or_ir, hook_name, packet_bin, opts) when is_binary(packet_bin) do
+    BpfTest.run(module_or_ir, hook_name, packet_bin, opts)
+  end
+
+  @doc """
+  Dumps kernel `xlated` and `jited` bytecode for a loaded eBPF object and
+  program name (`MaeBPF.Telemetry.prog_dump/2`), or from a running
+  `MaeBPF.Server` (`MaeBPF.Server.prog_dump/2`).
+  """
+  def prog_dump(object_or_server, prog_or_hook \\ nil)
+
+  def prog_dump(object, prog_name) when is_reference(object) and is_binary(prog_name) do
+    Telemetry.prog_dump(object, prog_name)
+  end
+
+  def prog_dump(server, prog_or_hook) do
+    Server.prog_dump(server, prog_or_hook)
+  end
+
+  @doc """
+  Compiles (if needed), loads, and attaches an eBPF program (or multi-hook
+  module) under a linked `MaeBPF.Server`.
+
+  `source` may be a `use MaeBPF` module, a `%MaeBPF.IR.Module{}`, a compiled
+  ELF binary, `{:elf, bin}`, `{:pure_spec, spec}`, `{:c, src}` /
+  `{:c_source, src}` (requires optional `:maebpf_c`), or a keyword option list.
+
+  `attach_spec` may be:
+    * `:none`
+    * `{:xdp, ifname_or_index}` or `{:xdp, ifname_or_index, xdp_opts}`
+    * `{:tcx, ifname_or_index, :ingress | :egress}` or with `tcx_opts`
+    * `{:tracepoint, category, name}`
+    * A keyword list or map of named hooks (e.g.
+      `[ingress: {:xdp, "veth0"}, egress: {:tcx, "veth0", :egress}]`)
   """
   def attach(source, attach_spec, opts \\ []) when is_list(opts) do
     source_opts =
@@ -244,10 +289,20 @@ defmodule MaeBPF do
           Code.ensure_loaded!(mod)
 
           if function_exported?(mod, :__maebpf__, 1) do
-            [elf: mod.__maebpf__(:elf)]
+            [module: mod]
           else
             raise ArgumentError, "module #{inspect(mod)} does not use MaeBPF"
           end
+
+        %IR.Module{} = ir ->
+          [ir: ir]
+
+        %{elf: bin} = compiled when is_binary(bin) ->
+          [
+            elf: bin,
+            ir: Map.get(compiled, :ir),
+            source_map: Map.get(compiled, :source_map, %{})
+          ]
 
         bin when is_binary(bin) ->
           [elf: bin]
@@ -271,12 +326,20 @@ defmodule MaeBPF do
     merged =
       source_opts
       |> Keyword.merge(opts)
-      |> Keyword.put(:attach, attach_spec)
+      |> put_attach_or_hooks(attach_spec)
 
     case maybe_compile_c_before_start(merged) do
       {:ok, start_opts} -> Server.start_link(start_opts)
       {:error, _} = err -> err
     end
+  end
+
+  defp put_attach_or_hooks(opts, hooks) when is_list(hooks) or is_map(hooks) do
+    Keyword.put(opts, :hooks, hooks)
+  end
+
+  defp put_attach_or_hooks(opts, attach_spec) do
+    Keyword.put(opts, :attach, attach_spec)
   end
 
   @doc """
