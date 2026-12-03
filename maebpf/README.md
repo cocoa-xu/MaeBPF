@@ -4,9 +4,105 @@
 
 Pure-Elixir eBPF compiler, fused `Plug` pipeline DSL, and OTP-managed runtime with zero `clang` or LLVM dependencies.
 
-## Example 1: Define a Multi-Hook Filter and Test on macOS or Linux
+## Mental Model: Blueprint -> Attach -> Auto-Detach
 
-One Elixir module compiles AOT into a single little-endian `bpfel` ELF64 + BTF object embedded in `.beam` at `mix compile` time (works natively on macOS and Linux, zero `clang`):
+1. **Blueprint != Active**: Defining `defmodule MyPolicy do use MaeBPF ... end` compiles eBPF bytecode into `.beam` with zero kernel mutations. Policies declare rules and maps; runtime targets live outside the module.
+2. **Explicit Activation**: Attach the same policy module to an interface (`{:xdp, "eth0"}`, `{:tcx, "eth0", :egress}`), a Linux cgroup v2 app/service (`{:cgroup, path}`, `{:systemd, "app.service"}`, `{:pid, os_pid}`), a list of targets (`MaeBPF.attach([...])`), or directly inside an OTP `Supervisor`.
+3. **Automatic Teardown**: Calling `MaeBPF.detach(handle)` or exiting the owning process/supervisor automatically detaches every unpinned kernel `bpf_link` cleanly (unless explicitly persisted via `pin_dir:`).
+
+## Example 1: App-Scoped `cgroup` Policy with `scope ports:`
+
+Scope outbound rules to specific ports inside a `cgroup :egress` policy so traffic on other ports (for example SSH on 22 or metrics on 9090) skips the blocklist untouched, and other applications on the host are unaffected:
+
+```elixir
+defmodule MyApp.EgressPolicy do
+  use MaeBPF
+
+  counter   :blocked
+  blocklist :bad_cidrs, type: :lpm_ipv4, max_entries: 1024
+  stream    :alerts, ringbuf_kb: 256
+
+  cgroup :egress, direction: :egress do
+    plug MaeBPF.Plugs.DropInvalid
+
+    scope ports: [80, 443] do
+      drop ipv4(dst_in: :bad_cidrs), count: :blocked, emit: :alerts
+    end
+
+    default :pass
+  end
+end
+```
+
+Test immediately on macOS (`:sim`) or verify 100% parity against real Linux `BPF_PROG_TEST_RUN` (`:both`):
+
+```elixir
+# Blocked HTTPS destination inside scoped ports [80, 443]
+res =
+  MaeBPF.Test.run!(
+    MyApp.EgressPolicy,
+    :egress,
+    MaeBPF.Packet.tcp(dst: "198.51.100.2", dport: 443),
+    maps: %{bad_cidrs: ["198.51.100.0/24"]}
+  )
+
+res.action
+#=> :drop
+
+# Same destination IP on port 22 (outside scope ports: [80, 443]) passes untouched
+ssh =
+  MaeBPF.Test.run!(
+    MyApp.EgressPolicy,
+    :egress,
+    MaeBPF.Packet.tcp(dst: "198.51.100.2", dport: 22),
+    maps: %{bad_cidrs: ["198.51.100.0/24"]}
+  )
+
+ssh.action
+#=> :pass
+```
+
+## Example 2: Attach to One App, Multiple Targets, or an OTP `Supervisor`
+
+Policy modules implement standard OTP `child_spec/1` and `start_link/1` with deterministic per-target IDs, so multiple instances coexist cleanly in one `Supervisor`:
+
+```elixir
+# 1. Attach to a single app via cgroup path, systemd unit, or OS PID
+{:ok, srv} = MaeBPF.attach(MyApp.EgressPolicy, {:systemd, "payments.service"})
+:ok = MaeBPF.detach(srv)
+
+# 2. Apply one policy across multiple services (starts a MaeBPF.Supervisor)
+{:ok, sup} =
+  MaeBPF.attach(MyApp.EgressPolicy, [
+    {:systemd, "payments.service"},
+    {:systemd, "checkout.service"}
+  ])
+
+:ok = MaeBPF.detach(sup)
+
+# 3. Supervise a heterogeneous list of NIC, cgroup, and tracepoint policies
+{:ok, sup} =
+  MaeBPF.attach([
+    {MyEdge.Gateway, targets: [ingress: {:xdp, "eth0"}, egress: {:tcx, "eth0", :egress}]},
+    {MyApp.EgressPolicy, {:cgroup, "/sys/fs/cgroup/my_app"}},
+    {MyAudit.Syscalls, {:tracepoint, "raw_syscalls", "sys_enter"}, pids: [app_os_pid]}
+  ])
+
+# Stops all supervised workers in reverse order and detaches all unpinned links
+:ok = MaeBPF.detach(sup)
+
+# 4. Drop straight into your Phoenix/OTP Application supervision tree
+children = [
+  {MyApp.EgressPolicy, target: {:systemd, "payments.service"}},
+  {MyApp.EgressPolicy, target: {:systemd, "checkout.service"}}
+]
+
+Supervisor.start_link(children, strategy: :one_for_one)
+```
+
+## Example 3: Multi-Hook NIC Policy, Atomic Hot-Swap, and Live Zero-Downtime Debug
+
+One module can declare shared maps across `xdp`, `tcx`, `cgroup`, and `trace` hooks compiled into a single ELF64 + BTF object:
 
 ```elixir
 defmodule MyEdge.Gateway do
@@ -29,49 +125,8 @@ defmodule MyEdge.Gateway do
     default :pass
   end
 end
-```
 
-Run `ExUnit` tests immediately on macOS with step-by-step per-plug traces, or run `:both` on Linux to verify 100% parity against the real kernel via `BPF_PROG_TEST_RUN`:
-
-```elixir
-# 1. Drop DNS UDP/53 and inspect which plug halted the packet
-pkt = MaeBPF.Packet.udp(src: "203.0.113.9", dport: 53)
-res = MaeBPF.Test.run!(MyEdge.Gateway, :ingress, pkt)
-
-res.action
-#=> :drop
-
-res.trace
-#=> [
-#=>   {MaeBPF.Plugs.DropInvalid, :cont},
-#=>   {MaeBPF.Plugs.Blocklist, :cont},
-#=>   {MaeBPF.Plugs.DropUDP, {:halt, :drop}}
-#=> ]
-
-# 2. Match a CIDR entry in the LPM trie blocklist
-cidr_pkt = MaeBPF.Packet.tcp(src: "10.99.1.2", dport: 443)
-
-res =
-  MaeBPF.Test.run!(MyEdge.Gateway, :ingress, cidr_pkt,
-    maps: %{bad_cidrs: ["10.99.0.0/16"]}
-  )
-
-res.action
-#=> :drop
-
-# 3. On Linux, verify simulator parity against real kernel BPF_PROG_TEST_RUN
-{:ok, both} = MaeBPF.Test.run(MyEdge.Gateway, :ingress, pkt, mode: :both)
-both.parity
-#=> true
-```
-
-## Example 2: Attach Live on Linux, Hot-Swap Rules, and Debug with Zero Downtime
-
-```elixir
-# Check Linux kernel version, BTF, JIT, privileges, and map/link support
-{:ok, caps} = MaeBPF.probe()
-
-# Attach both XDP ingress and TCX egress sharing one kernel Object + maps
+# Attach both hooks sharing one kernel Object + maps
 {:ok, srv} =
   MaeBPF.attach(
     MyEdge.Gateway,
@@ -82,30 +137,20 @@ both.parity
     end
   )
 
-# Inspect live status (links, program info, non-silent ringbuf_drops)
-{:ok, info} = MaeBPF.status(srv)
-
-# Dynamically toggle BPF_STATS_RUN_TIME only when profiling (off by default)
-:ok = MaeBPF.enable_stats(srv)
-{:ok, profiled} = MaeBPF.status(srv)
-:ok = MaeBPF.disable_stats(srv)
-
 # Atomically hot-swap to a new version (same link_id, live maps reused)
-{:ok, swap_meta} = MaeBPF.hot_swap(srv, MyEdge.GatewayV2)
+{:ok, _swap_meta} = MaeBPF.hot_swap(srv, MyEdge.GatewayV2)
 
 # Live zero-downtime per-plug tracing in IEx, then revert cleanly
-{:ok, _} =
-  MaeBPF.debug(srv,
-    sample: 100,
-    on_event: fn trace -> IO.inspect(trace, label: "plug_trace") end
-  )
-
+{:ok, _} = MaeBPF.debug(srv, sample: 100)
 {:ok, _} = MaeBPF.undebug(srv)
+
+# Immediately detaches every unpinned kernel link
+:ok = MaeBPF.detach(srv)
 ```
 
-## Example 3: Build and Hot-Swap a Dynamic Plug Pipeline at Runtime
+## Example 4: Dynamic Plug Pipeline at Runtime
 
-Compose and compile new XDP rules in microseconds at runtime without `clang` or redeploying:
+Compose, disassemble, and hot-swap new pipelines in microseconds at runtime without `clang`:
 
 ```elixir
 {:ok, compiled} =
@@ -119,10 +164,7 @@ Compose and compile new XDP rules in microseconds at runtime without `clang` or 
     default: :pass
   )
 
-# Disassemble generated eBPF ISA v3 bytecode directly in IEx
 IO.puts(MaeBPF.disasm(compiled.elf, source_map: compiled.source_map))
-
-# Hot-swap straight onto a running server
 {:ok, _} = MaeBPF.hot_swap(srv, compiled)
 ```
 
@@ -142,16 +184,19 @@ end
 
 ## Features
 
-- **Unified Multi-Hook DSL & Fused `MaeBPF.Plug` Compiler (`use MaeBPF`)**: Compiles `xdp`, `tcx`, and `trace` hooks sharing maps into one `bpfel` ELF64 + BTF object with shared Eth/IPv4/L4 bounds-check deduplication, 512-byte stack validation, and hidden `ringbuf_drops` `PERCPU_ARRAY` counters on every `stream`.
+- **Unified Multi-Hook DSL & Fused `MaeBPF.Plug` Compiler (`use MaeBPF`)**: Compiles `xdp`, `tcx`, `cgroup` (`cgroup_skb/ingress`, `cgroup_skb/egress`), and `trace` hooks (with `scope ports:` blocks and tracepoint `pids:` filtering) into one `bpfel` ELF64 + BTF object with shared bounds-check fusion, 512-byte stack validation, and hidden `ringbuf_drops` counters.
+- **Policy-vs-Target Separation & OTP Supervision (`MaeBPF.Target`, `MaeBPF.Supervisor`, `MaeBPF.Server`)**: Generated OTP `child_spec/1` and `start_link/1`, ergonomic target resolution (`:xdp`, `:tcx`, `:cgroup`, `:systemd`, `:pid`, `:tracepoint`), list-based `MaeBPF.attach/1,2,3`, and automatic kernel link teardown via `MaeBPF.detach/1` or process exit.
 - **Dual-Mode Testing & Diagnostics (`MaeBPF.Sim`, `MaeBPF.Test`, `MaeBPF.Diagnostics`, `MaeBPF.Disasm`)**: Pure-Elixir simulation on macOS/Linux, real Linux `BPF_PROG_TEST_RUN` parity checks, source-mapped kernel verifier diagnostics, and bytecode disassembly.
-- **Schema Codecs & Live Map Migration (`MaeBPF.Schema`, `MaeBPF.Migration`)**: Zero-padding packed binary codecs with automatic network endianness (`be16`, `be32`, `ipv4`, `ipv6`, `mac`, `lpm_ipv4`) and transactional hot-swap map migration (`bpf_map__reuse_fd` for unchanged maps, batched copy + delta reconciliation for resized or evolved maps).
-- **Managed Atomic Runtime (`MaeBPF.Server`, `MaeBPF.RingBuf`, `MaeBPF.Link`, `MaeBPF.Map`)**: C11 `libbpf` NIF with `BPF_LINK_UPDATE` hot-swap, safe XDP `exclusive` attach and TCX chain ordering, `/sys/fs/bpf` pinning with zero-drop crash takeover, bounded/packed `enif_select` ring buffers, and `PERCPU`/`LPM_TRIE`/`LRU_HASH` maps.
+- **Schema Codecs & Live Map Migration (`MaeBPF.Schema`, `MaeBPF.Migration`)**: Zero-padding packed binary codecs with automatic network endianness and transactional hot-swap map migration.
+- **Managed Atomic Runtime (`MaeBPF.RingBuf`, `MaeBPF.Link`, `MaeBPF.Map`)**: C11 `libbpf` NIF with `BPF_LINK_UPDATE` hot-swap, safe XDP `exclusive` attach, TCX chain ordering, cgroup v2 link attach, `/sys/fs/bpf` pinning with zero-drop crash takeover, and bounded/packed `enif_select` ring buffers.
 
 ## Module Layout
 
 ```text
-MaeBPF                     Top-level facade (use MaeBPF, attach, hot_swap, debug/undebug, probe, test_run, prog_dump)
-|-- MaeBPF.DSL             Compile-time use MaeBPF macro DSL and AOT ELF embedding
+MaeBPF                     Top-level facade (use MaeBPF, attach/1..3, detach/1..2, hot_swap, debug/undebug, probe, test_run)
+|-- MaeBPF.DSL             Compile-time use MaeBPF macro DSL, scope blocks, AOT ELF embedding, OTP child_spec/1
+|-- MaeBPF.Target          Ergonomic target resolution (:xdp, :tcx, :cgroup, :systemd, :pid, :tracepoint)
+|-- MaeBPF.Supervisor      Standard OTP Supervisor for multi-policy and multi-target trees
 |-- MaeBPF.IR              Multi-program IR, header fusion analysis, stack & budget safety checks
 |-- MaeBPF.Plug            Fused compile-time plug behaviour and built-in MaeBPF.Plugs.*
 |-- MaeBPF.Compiler.Pure   Zero-clang Elixir eBPF ISA v3 + ELF64 + .BTF + .BTF.ext compiler
@@ -166,7 +211,7 @@ MaeBPF                     Top-level facade (use MaeBPF, attach, hot_swap, debug
 |-- MaeBPF.Disasm          eBPF ISA v3 disassembler
 |-- MaeBPF.Server          OTP GenServer for multi-hook lifecycle, ringbuf, migration, and live debug
 |-- MaeBPF.Map             Map CRUD, per-CPU lookup/sum/update, LPM CIDR helpers, dump/fill_ratio, pinning
-|-- MaeBPF.Link            Safe XDP/TCX/tracepoint attach, chain ordering, update_program, pinning
+|-- MaeBPF.Link            Safe XDP/TCX/cgroup/tracepoint attach, chain ordering, update_program, pinning
 |-- MaeBPF.RingBuf         Bounded/packed enif_select ring buffer consumer and decoder
 |-- MaeBPF.Telemetry       Runtime stats toggle, prog_info, prog_dump, and kernel ID listing
 `-- MaeBPF.Native          Private NIF bindings to priv/maebpf_nif.so (c_src/maebpf_nif.c)
