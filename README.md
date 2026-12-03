@@ -9,11 +9,13 @@
                            -------> maeBPF (Managed Atomic eBPF)
 ```
 
-Live-compiled, hot-swappable eBPF compiler, fused `Plug` pipeline DSL, and OTP-managed runtime for Elixir/BEAM.
+Live-compiled, hot-swappable eBPF compiler, fused Plug pipeline DSL, and OTP-managed runtime for Elixir and BEAM.
 
 ## What You Can Write
 
-### 1. Pure-Elixir Policy (Zero `clang`, AOT-Embedded on macOS and Linux)
+### 1. Pure-Elixir Policy
+
+Zero clang required. Compiles AOT on macOS and Linux and embeds the BPF ELF inside the BEAM module.
 
 ```elixir
 defmodule MyEdge.Gateway do
@@ -61,7 +63,9 @@ res.action
 :ok = MaeBPF.detach(sup)
 ```
 
-### 2. Hybrid Elixir + Inline C CO-RE (`use MaeBPFC`, `~BPFC`, Typed `global/3`, `TLSSNI`)
+### 2. Hybrid Elixir and Inline C CO-RE
+
+Mix declarative plugs with inline C blocks, typed BTF globals, static BPF object linking, and full C TLS SNI filtering.
 
 ```elixir
 defmodule MyEdge.HybridPolicy do
@@ -130,13 +134,24 @@ IO.puts(MyEdge.HybridPolicy.__maebpf__(:c_source))
 
 ## Packages
 
-### [`:maebpf`](maebpf/README.md)
+### [maebpf](maebpf/README.md)
 
-Pure-Elixir eBPF compiler (`MaeBPF.Compiler.Pure`), fused `MaeBPF.Plug` DSL (`use MaeBPF`), pure-Elixir `MaeBPF.Plugs.TLSSNI`, `MaeBPF.Globals`, `MaeBPF.Schema`, `MaeBPF.Sim`/`MaeBPF.Test`, and C11 `libbpf 1.5` runtime (`XDP`, `TCX`, `cgroup_skb`, `tracepoint`, `kprobe`, `uprobe`, `fentry`/`fexit`, `lsm`, `iter`, `PROG_ARRAY`, atomic hot-swap, `enif_select` ring buffers, OTP `Supervisor`). Zero `clang` or LLVM dependencies.
+Core package with zero clang or LLVM dependencies.
 
-### [`:maebpf_c`](maebpf_c/README.md)
+- Pure-Elixir eBPF compiler (`MaeBPF.Compiler.Pure`) and fused Plug pipeline DSL (`use MaeBPF`)
+- Pure-Elixir TLS SNI filtering (`MaeBPF.Plugs.TLSSNI`), typed schemas (`MaeBPF.Schema`), and BTF globals (`MaeBPF.Globals`)
+- Local simulator and Linux kernel parity test harness (`MaeBPF.Sim`, `MaeBPF.Test`)
+- C11 libbpf 1.5 runtime supporting XDP, TCX, cgroup_skb, tracepoint, kprobe, uprobe, fentry/fexit, LSM, iter, and PROG_ARRAY
+- Atomic hot-swap, `enif_select` ring buffers, and OTP supervision
 
-Optional C CO-RE compiler companion (`use MaeBPFC`, `~BPFC"""..."""` with `#line` Elixir mapping, typed `global/3`, `c_preamble`, `include_dirs`/`includes`/`defines`, `link_objects:` for BPF-target `.bpf.o` objects via `bpftool gen object`, cached `vmlinux.h`, and `MaeBPFC.Plugs.TLSSNI` with `bpf_iter_num` 64 extensions, IPv6/VLAN, and optional `tproxy_port`). Auto-discovered by `:maebpf` when added to `deps`.
+### [maebpf_c](maebpf_c/README.md)
+
+Optional C CO-RE compiler companion, auto-discovered by `:maebpf` when added to `deps`.
+
+- Inline C blocks (`use MaeBPFC`, `~BPFC`) with exact `#line` Elixir error mapping
+- Typed `.rodata`, `.data`, and `.bss` globals via `global/3`, plus `c_preamble`, includes, and defines
+- Static linking for BPF-target `.bpf.o` objects via `link_objects:` and cached `vmlinux.h`
+- Full C TLS SNI plug (`MaeBPFC.Plugs.TLSSNI`) with 64-extension `bpf_iter_num`, IPv6, VLAN, ECH, and optional TPROXY punt
 
 ## Building and Testing
 
