@@ -25,6 +25,7 @@ defmodule MaeBPF.Compiler do
   @type compile_result :: %{
           required(:elf) => binary(),
           required(:ir) => MaeBPF.IR.Module.t(),
+          optional(:c_source) => String.t(),
           optional(:source_map) => map(),
           optional(:insn_counts) => map(),
           optional(:stack_bytes) => map(),
