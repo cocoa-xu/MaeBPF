@@ -9,16 +9,59 @@
                            -------> maeBPF (Managed Atomic eBPF)
 ```
 
-**Managed Atomic eBPF** (`maeBPF`) is an Elixir/BEAM eBPF compiler, fused `Plug` pipeline DSL, and managed runtime monorepo organized as independent, additive Mix packages:
+**Managed Atomic eBPF** (`maeBPF`) is a live-compiled, hot-swappable eBPF compiler, fused `Plug` pipeline DSL, and OTP-managed runtime for Elixir/BEAM.
 
-| Package | Path | Description |
-| --- | --- | --- |
-| `:maebpf` | [maebpf/](maebpf/README.md) | Pure core runtime and compiler: `use MaeBPF` multi-hook DSL, fused `MaeBPF.Plug` compiler (zero `clang`, macOS AOT `bpfel` ELF64 + BTF), `MaeBPF.Schema` codecs and live `MaeBPF.Migration`, `MaeBPF.Sim` + `MaeBPF.Test` (`BPF_PROG_TEST_RUN`), `MaeBPF.Probe`, live zero-downtime `debug/undebug`, source-mapped verifier diagnostics, `libbpf` C11 NIF, atomic `BPF_LINK_UPDATE` hot-swap, bpffs pinning, `LPM_TRIE` / `LRU_HASH` / `PERCPU` maps, and zero-polling `enif_select` ring buffers. |
-| `:maebpf_c` | [maebpf_c/](maebpf_c/README.md) | Optional C CO-RE compiler companion (`MaeBPF.Compiler.C` / `MaeBPFC`) using Linux `memfd_create`, `clang`, and cached `vmlinux.h`. Automatically discovered by `:maebpf` when present. |
+## Packages
+
+### [`:maebpf`](maebpf/README.md)
+
+Pure core Elixir runtime and compiler with zero `clang` or LLVM dependencies:
+
+- **Unified Multi-Hook DSL & Fused `MaeBPF.Plug` Compiler**: Write `use MaeBPF` modules with `xdp`, `tcx`, and `trace` hooks sharing maps in one ELF64 + BTF binary, AOT-embedded into `.beam` on both macOS and Linux.
+- **Zero-Polling Runtime & Atomic Hot-Swap**: C11 `libbpf` NIF supporting `BPF_LINK_UPDATE` atomic program replacement, `/sys/fs/bpf` pinning with zero-drop crash takeover, bounded/packed `enif_select` ring buffers, and `LPM_TRIE` / `LRU_HASH` / `PERCPU` maps.
+- **Packed Schemas & Live Map Migration**: Zero-padding binary codecs with automatic network byte-order handling (`MaeBPF.Schema`) and transactional hot-swap map migration (`MaeBPF.Migration`).
+- **Dual-Mode Testing & Live Zero-Downtime Debug**: Step-by-step IR simulation on macOS and Linux (`MaeBPF.Sim`), real Linux `BPF_PROG_TEST_RUN` parity checks (`MaeBPF.Test`), source-mapped verifier diagnostics (`MaeBPF.Diagnostics`), and live `MaeBPF.debug/2` / `MaeBPF.undebug/1` tracing.
+- **Kernel Introspection**: `MaeBPF.Probe` capability/privilege checks, `MaeBPF.Telemetry` runtime stats toggle and `prog_dump`, plus `MaeBPF.Disasm`.
+
+### [`:maebpf_c`](maebpf_c/README.md)
+
+Optional C CO-RE compiler companion (auto-discovered by `:maebpf` when added to your dependencies):
+
+- **In-Memory C CO-RE Compilation**: Compiles C eBPF sources via Linux `memfd_create` and `clang -O2 -g -target bpf` with zero temporary files.
+- **Cached `vmlinux.h` Management**: Generates and caches kernel BTF headers once per kernel release via `bpftool`.
+- **Seamless `:maebpf` Integration**: Automatically enables `{:c, source}` compilation in `MaeBPF.attach/3`, `MaeBPF.Server`, and `MaeBPF.hot_swap/3`.
+
+## Quick Example
+
+```elixir
+defmodule MyEdge.Gateway do
+  use MaeBPF
+
+  counter   :blocked_dns
+  blocklist :bad_cidrs, type: :lpm_ipv4, max_entries: 1024
+  stream    :alerts, ringbuf_kb: 256
+
+  xdp :ingress do
+    plug MaeBPF.Plugs.DropInvalid
+    drop ipv4(src_in: :bad_cidrs), count: :blocked_dns
+    drop udp(dport: 53), count: :blocked_dns, emit: :alerts
+    pass tcp(dport: 443)
+    default :pass
+  end
+
+  tcx :egress, direction: :egress do
+    drop tcp(dport: 25)
+    default :pass
+  end
+end
+
+# Runs natively on macOS (:sim) or Linux (:both with BPF_PROG_TEST_RUN)
+{:ok, res} = MaeBPF.Test.run(MyEdge.Gateway, :ingress, MaeBPF.Packet.udp(dport: 53))
+```
 
 ## Building and Testing
 
-Each package builds and tests independently on both macOS (pure-Elixir compiler, `MaeBPF.Sim` simulator, and unit tests; Linux NIF build is skipped automatically) and Linux (full `libbpf` C11 NIF build, `BPF_PROG_TEST_RUN`, and kernel tests):
+Each package builds and tests independently on both macOS (pure-Elixir compiler, simulator, and unit tests; Linux NIF build is skipped automatically) and Linux (full `libbpf` C11 NIF build and kernel tests):
 
 ```sh
 # Core pure package (zero clang dependency)
@@ -32,7 +75,7 @@ mix compile --warnings-as-errors
 mix test
 ```
 
-To run the full Linux live verification suite exercising both `:maebpf` and `:maebpf_c` against an isolated `veth` pair inside a dedicated network namespace:
+To run the full Linux live verification suite exercising both `:maebpf` and `:maebpf_c` inside an isolated network namespace:
 
 ```sh
 cd maebpf_c
