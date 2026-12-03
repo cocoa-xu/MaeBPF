@@ -1,5 +1,7 @@
 # maeBPF (`:maebpf`)
 
+[![Hex.pm](https://img.shields.io/hexpm/v/maebpf.svg?style=flat&color=blue)](https://hex.pm/packages/maebpf)
+
 Core standalone Mix package for **Managed Atomic eBPF** (`maeBPF`) with zero `clang` or LLVM dependencies.
 
 ## Features

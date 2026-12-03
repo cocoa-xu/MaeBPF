@@ -1,5 +1,8 @@
 # maeBPF
 
+[![Hex.pm](https://img.shields.io/hexpm/v/maebpf.svg?style=flat&color=blue&label=maebpf)](https://hex.pm/packages/maebpf)
+[![Hex.pm](https://img.shields.io/hexpm/v/maebpf_c.svg?style=flat&color=blue&label=maebpf_c)](https://hex.pm/packages/maebpf_c)
+
 ```text
   BEAM  <-- mirror -->  MAEB
                            + eBPF

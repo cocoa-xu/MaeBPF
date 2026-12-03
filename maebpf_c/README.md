@@ -1,5 +1,7 @@
 # maeBPF C Compiler (`:maebpf_c`)
 
+[![Hex.pm](https://img.shields.io/hexpm/v/maebpf_c.svg?style=flat&color=blue)](https://hex.pm/packages/maebpf_c)
+
 Optional companion Mix package providing live in-memory C CO-RE eBPF compilation (`MaeBPF.Compiler.C` and `MaeBPFC`) for [`:maebpf`](../maebpf/README.md).
 
 ## Features
