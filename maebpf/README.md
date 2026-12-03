@@ -2,25 +2,150 @@
 
 [![Hex.pm](https://img.shields.io/hexpm/v/maebpf.svg?style=flat&color=blue)](https://hex.pm/packages/maebpf)
 
-Core standalone Mix package for **Managed Atomic eBPF** (`maeBPF`) with zero `clang` or LLVM dependencies.
+Pure-Elixir eBPF compiler, fused `Plug` pipeline DSL, and OTP-managed runtime with zero `clang` or LLVM dependencies.
+
+## Example 1: Define a Multi-Hook Filter and Test on macOS or Linux
+
+One Elixir module compiles AOT into a single little-endian `bpfel` ELF64 + BTF object embedded in `.beam` at `mix compile` time (works natively on macOS and Linux, zero `clang`):
+
+```elixir
+defmodule MyEdge.Gateway do
+  use MaeBPF
+
+  counter   :blocked_dns
+  blocklist :bad_cidrs, type: :lpm_ipv4, max_entries: 1024
+  stream    :alerts, ringbuf_kb: 256
+
+  xdp :ingress do
+    plug MaeBPF.Plugs.DropInvalid
+    drop ipv4(src_in: :bad_cidrs), count: :blocked_dns
+    drop udp(dport: 53), count: :blocked_dns, emit: :alerts
+    pass tcp(dport: 443)
+    default :pass
+  end
+
+  tcx :egress, direction: :egress do
+    drop tcp(dport: 25)
+    default :pass
+  end
+end
+```
+
+Run `ExUnit` tests immediately on macOS with step-by-step per-plug traces, or run `:both` on Linux to verify 100% parity against the real kernel via `BPF_PROG_TEST_RUN`:
+
+```elixir
+# 1. Drop DNS UDP/53 and inspect which plug halted the packet
+pkt = MaeBPF.Packet.udp(src: "203.0.113.9", dport: 53)
+res = MaeBPF.Test.run!(MyEdge.Gateway, :ingress, pkt)
+
+res.action
+#=> :drop
+
+res.trace
+#=> [
+#=>   {MaeBPF.Plugs.DropInvalid, :cont},
+#=>   {MaeBPF.Plugs.Blocklist, :cont},
+#=>   {MaeBPF.Plugs.DropUDP, {:halt, :drop}}
+#=> ]
+
+# 2. Match a CIDR entry in the LPM trie blocklist
+cidr_pkt = MaeBPF.Packet.tcp(src: "10.99.1.2", dport: 443)
+
+res =
+  MaeBPF.Test.run!(MyEdge.Gateway, :ingress, cidr_pkt,
+    maps: %{bad_cidrs: ["10.99.0.0/16"]}
+  )
+
+res.action
+#=> :drop
+
+# 3. On Linux, verify simulator parity against real kernel BPF_PROG_TEST_RUN
+{:ok, both} = MaeBPF.Test.run(MyEdge.Gateway, :ingress, pkt, mode: :both)
+both.parity
+#=> true
+```
+
+## Example 2: Attach Live on Linux, Hot-Swap Rules, and Debug with Zero Downtime
+
+```elixir
+# Check Linux kernel version, BTF, JIT, privileges, and map/link support
+{:ok, caps} = MaeBPF.probe()
+
+# Attach both XDP ingress and TCX egress sharing one kernel Object + maps
+{:ok, srv} =
+  MaeBPF.attach(
+    MyEdge.Gateway,
+    [ingress: {:xdp, "eth0"}, egress: {:tcx, "eth0", :egress}],
+    ringbuf_map: "alerts",
+    on_event: fn raw_bin ->
+      IO.inspect(MaeBPF.Packet.decode_event(raw_bin), label: "alert")
+    end
+  )
+
+# Inspect live status (links, program info, non-silent ringbuf_drops)
+{:ok, info} = MaeBPF.status(srv)
+
+# Dynamically toggle BPF_STATS_RUN_TIME only when profiling (off by default)
+:ok = MaeBPF.enable_stats(srv)
+{:ok, profiled} = MaeBPF.status(srv)
+:ok = MaeBPF.disable_stats(srv)
+
+# Atomically hot-swap to a new version (same link_id, live maps reused)
+{:ok, swap_meta} = MaeBPF.hot_swap(srv, MyEdge.GatewayV2)
+
+# Live zero-downtime per-plug tracing in IEx, then revert cleanly
+{:ok, _} =
+  MaeBPF.debug(srv,
+    sample: 100,
+    on_event: fn trace -> IO.inspect(trace, label: "plug_trace") end
+  )
+
+{:ok, _} = MaeBPF.undebug(srv)
+```
+
+## Example 3: Build and Hot-Swap a Dynamic Plug Pipeline at Runtime
+
+Compose and compile new XDP rules in microseconds at runtime without `clang` or redeploying:
+
+```elixir
+{:ok, compiled} =
+  MaeBPF.compile_pipeline(
+    [
+      MaeBPF.Plugs.DropInvalid,
+      {MaeBPF.Plugs.DropUDP, ports: [53, 1900, 11211], count: :blocked_udp},
+      {MaeBPF.Plugs.CountPackets, counter: :passed_pkts}
+    ],
+    hook: :xdp,
+    default: :pass
+  )
+
+# Disassemble generated eBPF ISA v3 bytecode directly in IEx
+IO.puts(MaeBPF.disasm(compiled.elf, source_map: compiled.source_map))
+
+# Hot-swap straight onto a running server
+{:ok, _} = MaeBPF.hot_swap(srv, compiled)
+```
+
+## Installation
+
+Add `:maebpf` to your list of dependencies in `mix.exs`:
+
+```elixir
+def deps do
+  [
+    {:maebpf, "~> 0.1.0"}
+  ]
+end
+```
+
+`:maebpf` contains no `clang` code. If you also want to compile raw C CO-RE eBPF programs (`{:c, source}` or `MaeBPF.compile_c/2`), add the optional companion [`:maebpf_c`](../maebpf_c/README.md) package to your dependencies; `:maebpf` discovers it automatically at runtime.
 
 ## Features
 
-- **Unified Multi-Hook DSL & Fused `MaeBPF.Plug` Compiler (`use MaeBPF`)**:
-  - One Elixir module compiles to one multi-program, multi-map little-endian `bpfel` ELF64 object (`xdp`, `tcx`, `trace`) embedded in `.beam` at `mix compile` time on both macOS and Linux.
-  - Built-in compile-time plugs (`DropInvalid`, `Blocklist`, `DropUDP`, `DropTCP`, `PassUDP`, `PassTCP`, `CountPackets`, `CountTracepoint`, `SampleRingBuf`) fuse into a single instruction stream with shared Eth/IPv4/L4 bounds-check deduplication and compile-time 512-byte stack and branch-budget validation.
-  - Every `stream` declaration automatically injects a hidden `"__maebpf_rb_drops_<stream>"` `PERCPU_ARRAY` counter exposed via `MaeBPF.status/1` (`ringbuf_drops`).
-- **Dual-Mode Testing & Diagnostics (`MaeBPF.Sim`, `MaeBPF.Test`, `MaeBPF.Diagnostics`, `MaeBPF.Disasm`)**:
-  - `MaeBPF.Sim` executes the exact IR natively on macOS and Linux with per-plug traces.
-  - `MaeBPF.Test.run/4` runs `:sim`, real Linux `:kernel` (`BPF_PROG_TEST_RUN`), or `:both` parity verification.
-  - `MaeBPF.Diagnostics` maps Linux kernel verifier instruction offsets back to the originating Elixir plug, file, and line; `MaeBPF.Disasm` decodes ELF or live kernel `prog_dump/2` bytecode.
-- **Schema Codecs & Live Map Migration (`MaeBPF.Schema`, `MaeBPF.Migration`)**:
-  - Zero-padding packed binary codecs with automatic network endianness (`be16`, `be32`, `ipv4`, `ipv6`, `mac`, `lpm_ipv4`) and SHA-256 layout fingerprints.
-  - Transactional hot-swap map migration reusing unchanged maps (`bpf_map__reuse_fd`), migrating resized or evolved maps, and reconciling post-swap deltas.
-- **Managed Atomic Lifecycle & Live Zero-Downtime Debug (`MaeBPF.Server`)**:
-  - Manages single-hook (`attach:`) and multi-hook (`hooks:`) attachments over one shared `Object`, safe XDP `exclusive: true` attachment guards with native-to-generic fallback, TCX chain ordering (`:first`, `:last`, `{:before, link}`, `{:after, link}`), and `/sys/fs/bpf` pinning with zero-drop crash takeover.
-  - `MaeBPF.debug/2` and `MaeBPF.undebug/1` atomically swap a live server into per-plug RingBuf tracing reusing all production maps and swap back to zero-overhead bytecode with zero dropped packets.
-  - `MaeBPF.Probe.capabilities/0` inspects Linux kernel version, BTF, JIT, privileges, and map/program/link support.
+- **Unified Multi-Hook DSL & Fused `MaeBPF.Plug` Compiler (`use MaeBPF`)**: Compiles `xdp`, `tcx`, and `trace` hooks sharing maps into one `bpfel` ELF64 + BTF object with shared Eth/IPv4/L4 bounds-check deduplication, 512-byte stack validation, and hidden `ringbuf_drops` `PERCPU_ARRAY` counters on every `stream`.
+- **Dual-Mode Testing & Diagnostics (`MaeBPF.Sim`, `MaeBPF.Test`, `MaeBPF.Diagnostics`, `MaeBPF.Disasm`)**: Pure-Elixir simulation on macOS/Linux, real Linux `BPF_PROG_TEST_RUN` parity checks, source-mapped kernel verifier diagnostics, and bytecode disassembly.
+- **Schema Codecs & Live Map Migration (`MaeBPF.Schema`, `MaeBPF.Migration`)**: Zero-padding packed binary codecs with automatic network endianness (`be16`, `be32`, `ipv4`, `ipv6`, `mac`, `lpm_ipv4`) and transactional hot-swap map migration (`bpf_map__reuse_fd` for unchanged maps, batched copy + delta reconciliation for resized or evolved maps).
+- **Managed Atomic Runtime (`MaeBPF.Server`, `MaeBPF.RingBuf`, `MaeBPF.Link`, `MaeBPF.Map`)**: C11 `libbpf` NIF with `BPF_LINK_UPDATE` hot-swap, safe XDP `exclusive` attach and TCX chain ordering, `/sys/fs/bpf` pinning with zero-drop crash takeover, bounded/packed `enif_select` ring buffers, and `PERCPU`/`LPM_TRIE`/`LRU_HASH` maps.
 
 ## Module Layout
 
@@ -45,38 +170,6 @@ MaeBPF                     Top-level facade (use MaeBPF, attach, hot_swap, debug
 |-- MaeBPF.RingBuf         Bounded/packed enif_select ring buffer consumer and decoder
 |-- MaeBPF.Telemetry       Runtime stats toggle, prog_info, prog_dump, and kernel ID listing
 `-- MaeBPF.Native          Private NIF bindings to priv/maebpf_nif.so (c_src/maebpf_nif.c)
-```
-
-## Optional C CO-RE Compilation
-
-`:maebpf` contains no `clang` code. To compile C eBPF sources (`{:c, source}` / `{:c_source, source}` or `MaeBPF.compile_c/2`), add the companion [`:maebpf_c`](../maebpf_c/README.md) package to your dependencies; `:maebpf` detects `MaeBPF.Compiler.C` automatically at runtime.
-
-## Quick Usage
-
-```elixir
-defmodule MyEdge.Gateway do
-  use MaeBPF
-
-  counter   :blocked_dns
-  blocklist :bad_cidrs, type: :lpm_ipv4, max_entries: 1024
-  stream    :alerts, ringbuf_kb: 256
-
-  xdp :ingress do
-    plug MaeBPF.Plugs.DropInvalid
-    drop ipv4(src_in: :bad_cidrs), count: :blocked_dns
-    drop udp(dport: 53), count: :blocked_dns, emit: :alerts
-    pass tcp(dport: 443)
-    default :pass
-  end
-
-  tcx :egress, direction: :egress do
-    drop tcp(dport: 25)
-    default :pass
-  end
-end
-
-# Works on both macOS (:sim) and Linux (:both with BPF_PROG_TEST_RUN)
-{:ok, res} = MaeBPF.Test.run(MyEdge.Gateway, :ingress, MaeBPF.Packet.udp(dport: 53))
 ```
 
 ## Requirements
