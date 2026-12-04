@@ -49,18 +49,23 @@ jobs:
         working-directory: maebpf
         env:
           CFLAGS: -Werror
+          MAEBPF_BUILD: "1"
         run: |
           mix deps.get
           mix format --check-formatted
           mix compile --warnings-as-errors
           mix test
+          MIX_ENV=prod CC_PRECOMPILER_PRECOMPILE_ONLY_LOCAL=true ELIXIR_MAKE_CACHE_DIR="$(pwd)/cache" mix elixir_make.precompile
+          ls -lh cache/*.tar.gz cache/*.sha256 checksum.exs
           MIX_ENV=docs mix deps.get
           MIX_ENV=docs mix docs --warnings-as-errors
           mix hex.build
-          rm -f maebpf-*.tar
+          rm -rf cache checksum.exs maebpf-*.tar
 
       - name: Compile, Test, Docs, and Package (maebpf_c)
         working-directory: maebpf_c
+        env:
+          MAEBPF_BUILD: "1"
         run: |
           mix deps.get
           mix format --check-formatted
