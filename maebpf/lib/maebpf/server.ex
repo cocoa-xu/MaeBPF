@@ -2716,7 +2716,7 @@ defmodule MaeBPF.Server do
 
           {:error, _} = err ->
             Enum.each(acc, fn {_h, e, was_adopted} ->
-              if (not was_adopted and e.link) && e.pinned_path do
+              if !was_adopted && e.link && e.pinned_path do
                 _ = Link.unpin(e.link, e.pinned_path)
               end
 
