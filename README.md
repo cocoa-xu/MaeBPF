@@ -161,8 +161,8 @@ cd maebpf
 mix compile --warnings-as-errors
 mix test
 
-# Optional C CO-RE companion package (macOS or Linux)
+# Optional C CO-RE companion package against local checkout (macOS or Linux)
 cd ../maebpf_c
-mix compile --warnings-as-errors
-mix test
+MAEBPF_PATH=../maebpf mix compile --warnings-as-errors
+MAEBPF_PATH=../maebpf mix test
 ```

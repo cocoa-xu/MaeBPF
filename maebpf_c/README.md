@@ -192,6 +192,6 @@ end
 ## Building and Testing
 
 ```sh
-mix compile --warnings-as-errors
-mix test
+MAEBPF_PATH=../maebpf mix compile --warnings-as-errors
+MAEBPF_PATH=../maebpf mix test
 ```

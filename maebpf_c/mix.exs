@@ -27,19 +27,12 @@ defmodule MaeBPFC.MixProject do
     ]
   end
 
-  # Set MAEBPF_PATH to develop against a custom checkout of maebpf, or set
-  # HEX_BUILD=1 when building/publishing the Hex package tarball.
+  # Set MAEBPF_PATH to develop against a local checkout of maebpf rather
+  # than the published Hex package.
   defp maebpf_dep do
     case System.get_env("MAEBPF_PATH") do
-      nil ->
-        if File.dir?("../maebpf") and System.get_env("HEX_BUILD") != "1" do
-          {:maebpf, path: "../maebpf"}
-        else
-          {:maebpf, "~> 0.1.0"}
-        end
-
-      path ->
-        {:maebpf, path: path, override: true}
+      nil -> {:maebpf, "~> 0.1.0"}
+      path -> {:maebpf, path: path, override: true}
     end
   end
 
