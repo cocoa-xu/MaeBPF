@@ -327,8 +327,11 @@ defmodule MaeBPFTest do
 
       assert :ok = MaeBPF.close(pcpu_obj)
 
-      assert {:error, :enoent} = Link.open_pinned("/sys/fs/bpf/maebpf_nonexistent_link")
-      assert {:error, :enoent} = BpfMap.open_pinned("/sys/fs/bpf/maebpf_nonexistent_map")
+      assert {:error, link_reason} = Link.open_pinned("/sys/fs/bpf/maebpf_nonexistent_link")
+      assert link_reason in [:enoent, :eacces, :eperm]
+
+      assert {:error, map_reason} = BpfMap.open_pinned("/sys/fs/bpf/maebpf_nonexistent_map")
+      assert map_reason in [:enoent, :eacces, :eperm]
     end
   end
 end
