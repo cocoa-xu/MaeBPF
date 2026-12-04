@@ -2,7 +2,7 @@
 
 [![Hex.pm](https://img.shields.io/hexpm/v/maebpf_c.svg?style=flat&color=blue)](https://hex.pm/packages/maebpf_c)
 
-Optional C CO-RE compiler companion for [maebpf](../maebpf/README.md).
+Optional C CO-RE compiler companion for [maebpf](https://hexdocs.pm/maebpf).
 
 - Inline C blocks (`use MaeBPFC`, `~BPFC`) with exact `#line` Elixir error mapping
 - Typed `.rodata`, `.data`, and `.bss` globals via `global/3`

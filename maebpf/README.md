@@ -112,7 +112,7 @@ res.action
 ```
 
 - For strict allowlists, declare `allowlist :allowed_domains, type: :lpm_domain` and pass `mode: :allowlist, ech_action: :drop, split_action: :drop`.
-- For 64-extension `bpf_iter_num`, IPv6, VLAN, and optional TPROXY punt, use `MaeBPFC.Plugs.TLSSNI` in [maebpf_c](../maebpf_c/README.md).
+- For 64-extension `bpf_iter_num`, IPv6, VLAN, and optional TPROXY punt, use `MaeBPFC.Plugs.TLSSNI` in [maebpf_c](https://hexdocs.pm/maebpf_c).
 
 ## 4. Multi-Hook NIC Policy, Hot-Swap, and Live Debug
 
