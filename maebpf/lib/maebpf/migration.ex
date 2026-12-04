@@ -117,8 +117,8 @@ defmodule MaeBPF.Migration do
   @doc """
   Executes a validated `%MaeBPF.Migration.Plan{}` using injectable `callbacks`.
 
-  Callbacks map (missing entries default to real `MaeBPF.Map`, `MaeBPF.Native`,
-  and `MaeBPF.Link` adapters):
+  Callbacks map (missing entries default to real `MaeBPF.Map`, `MaeBPF.Link`,
+  and internal NIF runtime adapters):
     * `:reuse_fd` - `fn(new_obj, map_name, old_obj) -> :ok | {:error, term()}`
     * `:load_new_obj` - `fn(new_obj) -> :ok | {:error, term()}`
     * `:dump_entries` - `fn(obj, map_name) -> {:ok, [{key_bin, val_bin_or_percpu_list}]} | {:error, term()}`

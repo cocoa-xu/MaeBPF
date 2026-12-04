@@ -46,33 +46,37 @@ defmodule MaeBPF.CHooksAndIPv6PacketTest do
     end
 
     test "rejects :inline_c, c_preamble, and global inside use MaeBPF" do
-      assert_raise CompileError, ~r/requires :maebpf_c; switch 'use MaeBPF' to 'use MaeBPFC'/, fn ->
-        Code.compile_string("""
-        defmodule MaeBPF.PureRejectGlobal do
-          use MaeBPF
+      assert_raise CompileError,
+                   ~r/requires :maebpf_c; switch 'use MaeBPF' to 'use MaeBPFC'/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule MaeBPF.PureRejectGlobal do
+                       use MaeBPF
 
-          global :target_port, :u32, default: 443
+                       global :target_port, :u32, default: 443
 
-          xdp :ingress do
-            default :pass
-          end
-        end
-        """)
-      end
+                       xdp :ingress do
+                         default :pass
+                       end
+                     end
+                     """)
+                   end
 
-      assert_raise CompileError, ~r/requires :maebpf_c; switch 'use MaeBPF' to 'use MaeBPFC'/, fn ->
-        Code.compile_string("""
-        defmodule MaeBPF.PureRejectPreamble do
-          use MaeBPF
+      assert_raise CompileError,
+                   ~r/requires :maebpf_c; switch 'use MaeBPF' to 'use MaeBPFC'/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule MaeBPF.PureRejectPreamble do
+                       use MaeBPF
 
-          c_preamble "static int helper(void) { return 0; }"
+                       c_preamble "static int helper(void) { return 0; }"
 
-          xdp :ingress do
-            default :pass
-          end
-        end
-        """)
-      end
+                       xdp :ingress do
+                         default :pass
+                       end
+                     end
+                     """)
+                   end
 
       ir_inline = %IR.Module{
         programs: [
@@ -144,7 +148,10 @@ defmodule MaeBPF.CHooksAndIPv6PacketTest do
   describe "MaeBPF.Plug struct expansion and Globals IPv6/MAC encoding" do
     test "expands structs exporting expand_plug/3 and rejects unsupported structs" do
       {maps, [op]} =
-        BpfPlug.expand(%TestExpandableStruct{code: "return MAEBPF_CONT;"}, [], file: "a.ex", line: 9)
+        BpfPlug.expand(%TestExpandableStruct{code: "return MAEBPF_CONT;"}, [],
+          file: "a.ex",
+          line: 9
+        )
 
       assert maps == []
       assert op.op == :inline_c

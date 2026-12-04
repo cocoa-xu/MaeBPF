@@ -1,15 +1,24 @@
 defmodule MaeBPF.MixProject do
   use Mix.Project
 
+  @app :maebpf
+  @version "0.1.0"
+  @github_url "https://github.com/cocoa-xu/MaeBPF"
+
   def project do
     [
-      app: :maebpf,
-      version: "0.1.0",
+      app: @app,
+      version: @version,
       elixir: "~> 1.17",
-      description: "Managed Atomic eBPF: live-compiled, hot-swappable eBPF runtime for Elixir/BEAM",
       start_permanent: Mix.env() == :prod,
       compilers: [:maebpf_nif] ++ Mix.compilers(),
-      deps: deps()
+      deps: deps(),
+      dialyzer: dialyzer(),
+      source_url: @github_url,
+      homepage_url: @github_url,
+      description: description(),
+      package: package(),
+      docs: docs()
     ]
   end
 
@@ -20,7 +29,47 @@ defmodule MaeBPF.MixProject do
   end
 
   defp deps do
-    []
+    [
+      {:ex_doc, "~> 0.34", only: :docs, runtime: false},
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
+    ]
+  end
+
+  defp dialyzer do
+    [
+      flags: [:extra_return, :missing_return, :error_handling, :unknown],
+      plt_add_apps: [:mix]
+    ]
+  end
+
+  defp description do
+    "Managed Atomic eBPF: pure-Elixir eBPF compiler, fused Plug pipeline DSL, and OTP-managed libbpf runtime."
+  end
+
+  defp package do
+    [
+      name: to_string(@app),
+      files: ~w(
+        lib
+        c_src
+        Makefile
+        .formatter.exs
+        mix.exs
+        README.md
+        LICENSE
+      ),
+      licenses: ["MIT"],
+      links: %{"GitHub" => @github_url}
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      source_ref: "v#{@version}",
+      source_url_pattern: "#{@github_url}/blob/v#{@version}/maebpf/%{path}#L%{line}",
+      extras: ["README.md"]
+    ]
   end
 end
 
